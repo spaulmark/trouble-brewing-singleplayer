@@ -35,11 +35,29 @@
       /* a moonlit town square at night */
       background:
         radial-gradient(circle at 82% 9%, rgba(255, 244, 214, 0.55) 0, rgba(255, 244, 214, 0.18) 2.2%, transparent 7%),
-        radial-gradient(ellipse at 50% 45%, rgba(70, 82, 110, 0.55) 0%, transparent 60%),
+        radial-gradient(ellipse at 50% 45%, var(--sky-glow) 0%, transparent 60%),
         radial-gradient(ellipse at 50% 120%, rgba(120, 60, 20, 0.35) 0%, transparent 55%),
-        linear-gradient(180deg, #0b0f1c 0%, #161c2c 45%, #120e0c 100%);
+        linear-gradient(180deg, var(--sky-top) 0%, var(--sky-mid) 45%, #120e0c 100%);
       background-attachment: fixed;
       transition: background-color 0.4s ease;
+    }
+
+    /* each edition gets its own sky: TB red, BMR orange, S&V purple */
+    body,
+    body[data-script="tb"] {
+      --sky-glow: rgba(130, 40, 40, 0.55);
+      --sky-top: #170a0c;
+      --sky-mid: #2a1216;
+    }
+    body[data-script="bmr"] {
+      --sky-glow: rgba(150, 80, 25, 0.55);
+      --sky-top: #170e07;
+      --sky-mid: #2c1a0c;
+    }
+    body[data-script="snv"] {
+      --sky-glow: rgba(100, 50, 140, 0.55);
+      --sky-top: #100a1a;
+      --sky-mid: #1e1230;
     }
 
     body::before {
@@ -2179,11 +2197,14 @@
       if (!p.alive && !p.zombuulFake && !diedTonight) return false;
       if (role === "Ravenkeeper") return !night1 && diedTonight;
       if (diedTonight && LATE_WAKERS.includes(role)) return false;
-      if (night1) return WAKES_N1.includes(role) || (role === "Courtier" && ctx.used.has(p.seat));
+      // a once-per-game waker is woken (and asked) every night until it is spent
+      const unspent = !p.shotUsed || ctx.used.has(p.seat);
+      if (night1) return WAKES_N1.includes(role) || (role === "Courtier" && unspent);
       if (WAKES_OTHER.includes(role)) return true;
       switch (role) {
         case "Courtier":
         case "Professor":
+          return unspent;
         case "Assassin":
         case "Godfather":
           return ctx.used.has(p.seat);
@@ -4521,6 +4542,7 @@
       document.getElementById("char-picker").classList.remove("open");
       document.getElementById("gossip-builder").classList.remove("open");
       currentScriptKey = scriptSelect ? scriptSelect.value : "tb";
+      document.body.dataset.script = currentScriptKey;
       characters = buildCharacters(currentScriptKey);
       resetScriptState();
       evilHasGrim = false;
