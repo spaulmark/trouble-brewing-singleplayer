@@ -2543,7 +2543,8 @@
       const { actor, rows } = gossipDraft;
       const text = sayStatement(rows);
       actor.gossipDay = phaseNumber;
-      actor.gossipStatement = { text, truth: statementTrue(rows) };
+      const truth = statementTrue(rows);
+      actor.gossipStatement = { text, truth, nailed: truth ? gossipIncrimination(rows) : null };
       logEvent(`${actor.name} (Gossip): "${text}"`);
       giveInfo(actor, `said "${text}"`);
       closeGossipBuilder();
@@ -2556,7 +2557,37 @@
     document.getElementById("gossip-say").addEventListener("click", sayGossip);
 
     // ---------- tonight: a true statement kills someone ----------
+    // did a true statement pin down an evil player? "demon" | "evil" | null
+    // only a statement with no OR counts: then every clause in it is true
+    function gossipIncrimination(rows) {
+      if (andGroups(rows).length !== 1) return null;
+      let worst = null;
+      const hit = (p) => {
+        if (p.type === "demon") worst = "demon";
+        else if (p.evil && !worst) worst = "evil";
+      };
+      rows.forEach((r) => {
+        if (r.not) return;
+        const v = r.v;
+        if (r.tpl === "isChar" || r.tpl === "isType") hit(P(v.p));
+        else if (r.tpl === "isAlign" && v.a === "evil") { if (P(v.p).evil && !worst) worst = "evil"; }
+        else if (r.tpl === "claim" && v.c !== "really is") { if (P(v.p).evil && !worst) worst = "evil"; }
+        else if (r.tpl === "charAmong" && (v.ps || []).length <= 2) {
+          (v.ps || []).forEach((s) => { if (P(s).role === v.c) hit(P(s)); });
+        }
+      });
+      return worst;
+    }
+    // characters the Storyteller is happy to take out: little ability left to lose
+    const GOSSIP_SOFT_TARGETS = new Set([
+      "Grandmother", "Mutant", "Drunk", "Recluse", "Saint", "Butler", "Klutz",
+      "Goon", "Tinker", "Sweetheart", "Moonchild",
+    ]);
+    function canDieTonight(p, ctx) {
+      return p.alive && !nightBlocked(p, "gossip", ctx) && !(p.role === "Fool" && !p.foolUsed && !p.droisoned);
+    }
     function runGossips(ctx) {
+      const killQuota = Math.max(1, Math.ceil(gameStatePlayers.length / 6));
       claimants("Gossip").forEach((g) => {
         const st = g.gossipStatement;
         g.gossipStatement = null;
@@ -2569,23 +2600,30 @@
           note(g, `night ${phaseNumber}: my statement was false`);
           return;
         }
-        // the Storyteller picks someone who can actually die; rarely an evil player, almost never the Demon
-        const living = gameStatePlayers.filter(
-          (p) => p.alive && !nightBlocked(p, "gossip", ctx) && !(p.role === "Fool" && !p.foolUsed && !p.droisoned)
-        );
-        const pools = [
-          [3, living.filter((p) => p.type === "demon")],
-          [27, living.filter((p) => p.evil && p.type !== "demon")],
-          [70, living.filter((p) => !p.evil)],
-        ].filter(([, pool]) => pool.length);
-        if (!pools.length) {
+        // a Gossip who has done enough damage, or just outed the Demon, gets taken out by their own ability
+        let selfChance = 0;
+        if (st.nailed === "demon") selfChance = 75;
+        else if ((g.gossipKills || 0) >= killQuota) selfChance = 65;
+        else if (st.nailed === "evil") selfChance = 30;
+        let victim = null;
+        if (selfChance && canDieTonight(g, ctx) && percentTrue(selfChance)) {
+          victim = g;
+        } else {
+          // otherwise a good player who will actually die, favouring the weak and the used-up
+          const pool = gameStatePlayers.filter((p) => !p.evil && p !== g && canDieTonight(p, ctx));
+          if (pool.length) {
+            const weights = pool.map((p) =>
+              GOSSIP_SOFT_TARGETS.has(p.role) ? 4 : p.shotUsed || isDrunkNow(p) || p.droisoned ? 2 : 1
+            );
+            victim = pool[weightedRandom(weights)];
+          }
+        }
+        if (!victim) {
           note(g, `night ${phaseNumber}: my statement was true, but nobody could die`);
           return;
         }
-        const pool = pools[weightedRandom(pools.map(([w]) => w))][1];
-        const victim = getRandomItem(pool);
-        note(g, `night ${phaseNumber}: my statement was true, ${victim.name} died`);
-        nightDeath(victim, "gossip", ctx);
+        note(g, `night ${phaseNumber}: my statement was true, ${victim === g ? "I" : victim.name} died`);
+        if (nightDeath(victim, "gossip", ctx) && victim !== g) g.gossipKills = (g.gossipKills || 0) + 1;
       });
     }
 
