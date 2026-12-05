@@ -173,19 +173,29 @@
     #player-assignments {
       position: relative;
       width: 725px;
-      margin: 100px auto 40px;
+      margin: 20px auto 40px;
+      --ring-cy: 50%; /* ring centre, set by positionTokens() */
     }
 
     .circle-container {
       position: relative;
-      width: 725px;
-      height: 725px;
-      border-radius: 50%;
+      width: 100%;
+      height: 725px; /* resized by positionTokens() to fit the ring */
+    }
+
+    /* on wide screens, break out of the 1200px column and stretch the circle into an oval */
+    @media (min-width: 900px) {
+      #player-assignments {
+        --ring-w: clamp(725px, calc(100vw - 80px), 1500px);
+        width: var(--ring-w);
+        margin-left: calc(50% - var(--ring-w) / 2);
+        margin-right: 0;
+      }
     }
 
     #phase-display {
       position: absolute;
-      top: 50%;
+      top: var(--ring-cy);
       left: 50%;
       transform: translate(-50%, -50%);
       user-select: none;
@@ -212,7 +222,7 @@
 
     #center-action-btn {
       position: absolute;
-      top: 62%;
+      top: calc(var(--ring-cy) + 90px);
       left: 50%;
       transform: translate(-50%, -50%);
       z-index: 20;
@@ -447,6 +457,13 @@
     }
 
     /* ability tooltip */
+    /* lift the hovered seat (and its ability tooltip) above every other seat's bubble */
+    .player-token:hover,
+    .player-token.action-ready:hover,
+    .player-token.forced-chooser:hover {
+      z-index: 100;
+    }
+
     .player-token .ability {
       position: absolute;
       left: 108%;
@@ -1802,10 +1819,68 @@
       return gameStatePlayers.find((p) => p.role === role && p.alive) || null;
     }
     // everyone claiming a character (double claims are possible: Mutant, Evil Twin)
+    // while re-running first-night info for revived players, only they count as claimants
+    let claimantFilter = null;
     function claimants(role, aliveOnly = false) {
       return gameStatePlayers.filter(
-        (p) => p.appears_as.role === role && (!aliveOnly || p.alive)
+        (p) =>
+          p.appears_as.role === role &&
+          (!aliveOnly || p.alive) &&
+          (!claimantFilter || claimantFilter.has(p.seat))
       );
+    }
+
+    // ---------- coming back to life ----------
+    // A revived player gets their ability back fresh: "you start knowing" roles learn new
+    // info (kept after what they already knew) and once-per-game abilities can be used again.
+    function restoreRevived(revived) {
+      revived = revived.filter((p) => p.alive);
+      if (!revived.length) return;
+      revived.forEach(refreshOncePerGame);
+
+      const keepsBluffText = (p) => p.evil || p.role === "Mutant";
+      const saved = revived.map((p) => ({
+        p,
+        info: p.info_text,
+        go: p.gameover_text,
+        parts: p.gameover_parts,
+      }));
+      revived.forEach((p) => {
+        p.info_text = "";
+        p.gameover_parts = [];
+        if (!keepsBluffText(p)) p.gameover_text = "";
+      });
+      claimantFilter = new Set(revived.map((p) => p.seat));
+      try {
+        startKnowingTB();
+        startKnowingNew();
+      } finally {
+        claimantFilter = null;
+      }
+      const join = (a, b) => (a && b ? `${a}, ${b}` : a || b || "");
+      saved.forEach(({ p, info, go, parts }) => {
+        const fresh = p.info_text;
+        p.info_text = join(info, fresh);
+        if (!keepsBluffText(p)) {
+          const freshGo = (p.gameover_text || "").replace(/^I saw myself as [^:]+: /, "");
+          p.gameover_text = join(go, freshGo);
+          p.gameover_parts = [...(parts || []), ...(p.gameover_parts || [])];
+        } else {
+          p.gameover_parts = parts;
+        }
+        if (fresh) note(p, `learned new info after coming back to life: ${fresh}`);
+      });
+    }
+
+    function refreshOncePerGame(p) {
+      const seen = p.appears_as.role;
+      if (p.role === "Assassin") gs.assassinUsed = false;
+      if (p.role === "Fool") p.foolUsed = false;
+      if (!p.shotUsed) return;
+      p.shotUsed = false;
+      if (seen === "Slayer") p.actionmodeText = "I can shoot";
+      else if (seen === "Virgin") p.actionmodeText = "Has Ability";
+      else if (NEW_ACTIONS[seen]) p.actionmodeText = NEW_ACTIONS[seen].prompt;
     }
 
     // ---------- Evil Twin ----------
@@ -2197,6 +2272,8 @@
       if (!p.alive && !p.zombuulFake && !diedTonight) return false;
       if (role === "Ravenkeeper") return !night1 && diedTonight;
       if (diedTonight && LATE_WAKERS.includes(role)) return false;
+      // an exorcised Demon is woken by the Exorcist's ability, not its own
+      if (p.type === "demon" && ctx.exorcisedSeat === p.seat) return false;
       // a once-per-game waker is woken (and asked) every night until it is spent
       const unspent = !p.shotUsed || ctx.used.has(p.seat);
       if (night1) return WAKES_N1.includes(role) || (role === "Courtier" && unspent);
@@ -2206,6 +2283,7 @@
         case "Professor":
           return unspent;
         case "Assassin":
+          return !gs.assassinUsed || ctx.used.has(p.seat);
         case "Godfather":
           return ctx.used.has(p.seat);
         case "Zombuul":
@@ -2323,10 +2401,10 @@
       "the Demon": ["demon"],
       "the Assassin": ["assassin"],
       "the Godfather": ["godfather"],
-      "the Gossip": ["gossip"],
+      "the Gossip": ["gossip", "gossip-self"],
       "the Moonchild": ["moonchild"],
       "the Grandmother's grief": ["grandmother"],
-      "their own ability": ["tinker", "gambler"],
+      "their own ability": ["tinker", "gambler", "gossip-self"],
       "execution": ["execution"],
     };
     // what a group of players can be said to be
@@ -2644,7 +2722,7 @@
           return;
         }
         note(g, `night ${phaseNumber}: my statement was true, ${victim === g ? "I" : victim.name} died`);
-        if (nightDeath(victim, "gossip", ctx) && victim !== g) g.gossipKills = (g.gossipKills || 0) + 1;
+        if (nightDeath(victim, victim === g ? "gossip-self" : "gossip", ctx) && victim !== g) g.gossipKills = (g.gossipKills || 0) + 1;
       });
     }
 
@@ -3019,7 +3097,7 @@
     // Assassin: once per game, unblockable. Prefers people the demon can't reach.
     function runAssassin(ctx) {
       const as = gameStatePlayers.find((p) => p.role === "Assassin" && p.alive);
-      if (!as || as.droisoned || gs.assassinUsed) return;
+      if (!as || gs.assassinUsed) return;
       const good = gameStatePlayers.filter((p) => p.alive && !p.evil && p.role !== "Goon");
       if (!good.length) return;
       const protectedOnes = good.filter((p) => nightBlocked(p, "demon", ctx) || (p.role === "Fool" && !p.foolUsed));
@@ -3028,6 +3106,12 @@
       const target = protectedOnes.length ? getRandomItem(protectedOnes) : getRandomItem(good);
       gs.assassinUsed = true;
       ctx.used.add(as.seat);
+      // a drunk or poisoned Assassin doesn't know it: it still spends the ability, but nobody dies
+      if (as.droisoned) {
+        as.gameover_text += ` (tried to assassinate ${target.name}${drTag(as)})`;
+        note(as, `night ${phaseNumber}: my Assassin kill on ${target.name} failed (${drTag(as).trim() === "🧪" ? "poisoned" : "drunk"})`);
+        return;
+      }
       as.gameover_text += ` (assassinated ${target.name})`;
       nightDeath(target, "assassin", ctx, true);
     }
@@ -3117,9 +3201,9 @@
       return opts.length ? getRandomItem(opts) : truth + 1;
     }
 
-    function night1NewRoles() {
+    // BMR / S&V "you start knowing" info (also re-run for anyone who comes back to life)
+    function startKnowingNew() {
       const n = gameStatePlayers.length;
-
       // Grandmother
       claimants("Grandmother").forEach((gm) => {
         let child, shown;
@@ -3215,6 +3299,13 @@
         giveInfo(shu, shown);
       });
 
+    }
+
+    function night1NewRoles() {
+      const n = gameStatePlayers.length;
+
+      startKnowingNew();
+
       // Dreamer night 1 (random pick, the player can't choose before night 1)
       claimants("Dreamer").forEach((dreamer) =>
         runDreamer(dreamer, getRandomItem(others(dreamer)))
@@ -3235,8 +3326,10 @@
           a = target.role;
           b = getRandomItem(evils);
         } else {
+          // the evil player's real character, paired with the good character they are bluffing
           a = target.role;
-          b = getRandomItem(goods);
+          const bluff = target.appears_as.role;
+          b = bluff !== target.role && goods.includes(bluff) ? bluff : getRandomItem(goods);
         }
       } else if (!target.evil) {
         a = getRandomItem(goods.filter((r) => r !== target.role));
@@ -3443,35 +3536,8 @@
 
     // TODO: virgin bluff goes to the least valuable evil player
 
-    function night1() {
-      const ctx1 = newNightCtx();
-      gs.goonTaken = false;
-      gs.lastAttacks = [];
-      runSailors(ctx1);
-      // No Dashii poisons its neighbours before anyone gets info; DA picks tomorrow's save
-      applyNoDashii();
-      devilsAdvocateChoose();
-      // Poisoner: on night 1, if alive, picks a player to poison.
-      // Track previous target for healing at the start of future nights.
-      let poisoner = getRoleIfInPlay("Poisoner");
-      if (poisoner && poisoner.alive) {
-        // pick a random living player other than the poisoner
-        const livingOthers = gameStatePlayers.filter(
-          (p) => p.alive && p.seat !== poisoner.seat && !p.evil
-        );
-        if (livingOthers.length > 0) {
-          const target = getRandomItem(livingOthers);
-          // If target is Drunk, they are already permanently droisoned; picking them does nothing
-          if (target.role !== "Drunk") {
-            setPoison(target, "poisoner", true);
-            poisoner.previousPoisonTarget = target.seat;
-          } else {
-            // ensure we don't track Drunk for healing
-            poisoner.previousPoisonTarget = null;
-          }
-        }
-      }
-
+    // TB "you start knowing" info (also re-run for anyone who comes back to life)
+    function startKnowingTB() {
       // picks a random good player and is more likely to pick someone neighboring the demon.
       claimants("Washerwoman").forEach((washerwoman) => {
         const spy = getRoleIfInPlay("Spy");
@@ -3877,6 +3943,38 @@
         }
         chef.info_text = `${returnedEvilPairs}`;
       });
+    }
+
+    function night1() {
+      const ctx1 = newNightCtx();
+      gs.goonTaken = false;
+      gs.lastAttacks = [];
+      runSailors(ctx1);
+      // No Dashii poisons its neighbours before anyone gets info; DA picks tomorrow's save
+      applyNoDashii();
+      devilsAdvocateChoose();
+      // Poisoner: on night 1, if alive, picks a player to poison.
+      // Track previous target for healing at the start of future nights.
+      let poisoner = getRoleIfInPlay("Poisoner");
+      if (poisoner && poisoner.alive) {
+        // pick a random living player other than the poisoner
+        const livingOthers = gameStatePlayers.filter(
+          (p) => p.alive && p.seat !== poisoner.seat && !p.evil
+        );
+        if (livingOthers.length > 0) {
+          const target = getRandomItem(livingOthers);
+          // If target is Drunk, they are already permanently droisoned; picking them does nothing
+          if (target.role !== "Drunk") {
+            setPoison(target, "poisoner", true);
+            poisoner.previousPoisonTarget = target.seat;
+          } else {
+            // ensure we don't track Drunk for healing
+            poisoner.previousPoisonTarget = null;
+          }
+        }
+      }
+
+      startKnowingTB();
       // empath
       claimants("Empath").forEach((empath) => {
         const { left, right } = getLivingNeighbors(empath.seat);
@@ -4502,6 +4600,7 @@
       });
 
       otherNightNewRoles(ctx);
+      restoreRevived(ctx.revived);
       runChambermaids(ctx, false);
       recordWakes(ctx, false);
 
@@ -4814,18 +4913,145 @@
       displayPlayerCircle(false);
     }
 
+    // ---------- seat layout ----------
+    // Seats sit on an ellipse, evenly spaced by arc length. The ellipse is the smallest one
+    // where no seat's largest possible speech bubble overlaps another seat (token, name or
+    // bubble), limited to the room on screen; if nothing fits, use all the room there is.
+    const SEAT = {
+      bodyW: 116, // name plate is 120% of the 96px token
+      halfH: 62, // token + name plate is 124px tall, centred on the seat point
+      bubbleW: 150,
+      bubbleGap: 8, // bubble sits 8px above the token (its arrow fills the gap)
+      pad: 4, // breathing room between seats
+      minRx: 280, // leave room for the centre text
+      minRy: 190,
+    };
+    let maxBubbleH = 0;
+    let layoutCache = { key: "", rx: 0, ry: 0 };
+
+    // height of the tallest bubble shortSpeech() can produce (~70 chars + tags)
+    function measureMaxBubble() {
+      const probe = document.createElement("div");
+      probe.className = "speech-bubble visible";
+      probe.style.cssText = "visibility:hidden;position:absolute;left:-9999px;top:0;bottom:auto;transform:none";
+      probe.textContent = "I was the Devil's Advocate bluffing Fortune Teller, Undertaker, M+G 🧪 📜 ⁉️";
+      circleContainer.parentNode.appendChild(probe); // not in circleContainer: its children are indexed by seat
+      const h = probe.offsetHeight;
+      probe.remove();
+      return h;
+    }
+
+    // n angles around an rx×ry ellipse, starting at 3 o'clock, shifted by `phase` seat-steps.
+    // Spacing is even in "seat room" rather than pixels: a seat needs about a bubble's width
+    // of room side to side but token + bubble height of room top to bottom, so arc length is
+    // measured with x and y scaled by those (sx, sy). With sx = sy it is plain arc length.
+    function ellipseAngles(n, rx, ry, phase = 0, sx = 1, sy = 1) {
+      rx /= sx;
+      ry /= sy;
+      const STEPS = 360;
+      const cum = [0];
+      for (let k = 1; k <= STEPS; k++) {
+        const a0 = ((k - 1) / STEPS) * 2 * Math.PI;
+        const a1 = (k / STEPS) * 2 * Math.PI;
+        cum.push(cum[k - 1] + Math.hypot(rx * (Math.cos(a1) - Math.cos(a0)), ry * (Math.sin(a1) - Math.sin(a0))));
+      }
+      const total = cum[STEPS];
+      const out = [];
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        const target = ((i + phase) / n) * total;
+        while (k < STEPS && cum[k + 1] < target) k++;
+        const frac = cum[k + 1] > cum[k] ? (target - cum[k]) / (cum[k + 1] - cum[k]) : 0;
+        out.push(((k + frac) / STEPS) * 2 * Math.PI);
+      }
+      return out;
+    }
+
+    // does any seat's bubble or body overlap another seat's bubble or body?
+    function seatRoom(bubbleH) {
+      return [SEAT.bubbleW + SEAT.pad, 2 * SEAT.halfH + SEAT.bubbleGap + bubbleH + SEAT.pad];
+    }
+
+    function seatsCollide(n, rx, ry, bubbleH, phase) {
+      const pts = ellipseAngles(n, rx, ry, phase, ...seatRoom(bubbleH)).map((a) => [rx * Math.cos(a), ry * Math.sin(a)]);
+      const p = SEAT.pad;
+      // rects relative to the seat point: [halfWidth, top, bottom]
+      const body = [SEAT.bodyW / 2, -SEAT.halfH, SEAT.halfH];
+      const bub = [SEAT.bubbleW / 2, -SEAT.halfH - SEAT.bubbleGap - bubbleH, -SEAT.halfH - SEAT.bubbleGap];
+      const hit = (dx, dy, r1, r2) =>
+        Math.abs(dx) < r1[0] + r2[0] + p && dy + r1[1] < r2[2] + p && dy + r1[2] > r2[1] - p;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          if (i === j) continue;
+          // seat i's rects shifted by (dx, dy) relative to seat j
+          const dx = pts[i][0] - pts[j][0];
+          const dy = pts[i][1] - pts[j][1];
+          if (hit(dx, dy, bub, body) || (i < j && (hit(dx, dy, bub, bub) || hit(dx, dy, body, body)))) return true;
+        }
+      }
+      return false;
+    }
+
+    function chooseEllipse(n, maxRx, maxRy, bubbleH) {
+      const STEP = 6;
+      const PHASES = [0, 0.25, 0.5, 0.75];
+      let best = null;
+      for (const phase of PHASES) {
+        for (let ry = SEAT.minRy; ry <= maxRy; ry += STEP) {
+          if (best && ry + SEAT.minRx >= best.rx + best.ry) break;
+          for (let rx = SEAT.minRx; rx <= maxRx; rx += STEP) {
+            if (best && rx + ry >= best.rx + best.ry) break;
+            if (!seatsCollide(n, rx, ry, bubbleH, phase)) {
+              best = { rx, ry, phase };
+              break;
+            }
+          }
+        }
+      }
+      return best || { rx: maxRx, ry: maxRy, phase: n % 2 ? 0.5 : 0 };
+    }
+
+    function positionTokens() {
+      const tokens = circleContainer.querySelectorAll(".player-token");
+      const n = tokens.length;
+      if (!n) return;
+      if (!maxBubbleH) maxBubbleH = measureMaxBubble();
+      const H = maxBubbleH;
+      const topPad = SEAT.halfH + SEAT.bubbleGap + H + 6; // room above the ring for the top seat's bubble
+      const botPad = SEAT.halfH + 6;
+      const width = circleContainer.offsetWidth;
+      const pageTop = circleContainer.getBoundingClientRect().top + window.scrollY;
+      // the old fixed circle (radius 332) is the floor, so small screens never get worse than before
+      const maxRx = Math.max(332, width / 2 - SEAT.bubbleW / 2 - 10);
+      const maxRy = Math.max(332, Math.floor((window.innerHeight - pageTop - topPad - botPad - 10) / 2));
+
+      const key = [n, width, maxRy, H].join();
+      if (layoutCache.key !== key) layoutCache = { key, ...chooseEllipse(n, maxRx, maxRy, H) };
+      const { rx, ry, phase } = layoutCache;
+
+      const cy = topPad + ry;
+      circleContainer.style.height = `${cy + ry + botPad}px`;
+      circleContainer.parentNode.style.setProperty("--ring-cy", `${cy}px`);
+      ellipseAngles(n, rx, ry, phase, ...seatRoom(H)).forEach((a, i) => {
+        tokens[i].style.left = `calc(50% + ${rx * Math.cos(a)}px)`;
+        tokens[i].style.top = `${cy + ry * Math.sin(a)}px`;
+      });
+    }
+
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(positionTokens, 80);
+    });
+    if (document.fonts) document.fonts.ready.then(() => { maxBubbleH = 0; positionTokens(); });
+
     function displayPlayerCircle(grim_reveal = false) {
       circleContainer.innerHTML = "";
       const playerCount = gameStatePlayers.length;
-      const radius = circleContainer.offsetWidth / 2 - 90; // magic number for spacing
 
       for (let i = 0; i < playerCount; i++) {
         const player = gameStatePlayers[i];
-        const angle = (i / playerCount) * 360;
-        const angleRad = angle * (Math.PI / 180);
 
-        const x = radius * Math.cos(angleRad);
-        const y = radius * Math.sin(angleRad);
 
         const role = grim_reveal ? player : player.appears_as;
         const playerName = player.name;
@@ -4861,12 +5087,7 @@
         // expose the appears-as role on the DOM node for CSS targeting (e.g. Fortune Teller badge)
         tokenEl.setAttribute("data-role", role.role);
 
-        // The transform places the element around the circle. The final rotate(-angle) keeps the text upright.
-        // positioned with left/top (not transform) so speech bubbles can layer above all tokens
-        const px = x + 60 * Math.cos(angleRad);
-        const py = y + 60 * Math.sin(angleRad);
-        tokenEl.style.left = `calc(50% + ${px}px)`;
-        tokenEl.style.top = `calc(50% + ${py}px)`;
+        // positioned with left/top (not transform) by positionTokens() so speech bubbles can layer above all tokens
 
         let speech = "";
         let history = ""; // full text, shown in the hover tooltip
@@ -5258,6 +5479,7 @@
 
         circleContainer.appendChild(tokenEl);
       }
+      positionTokens();
     }
 
     function endGame(goodWon) {
