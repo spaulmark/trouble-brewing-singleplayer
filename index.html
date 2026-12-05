@@ -5,7 +5,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Single Player Clocktower</title>
+  <link rel="preload" href="fonts/IMFellEnglishSC.woff2" as="font" type="font/woff2" crossorigin />
   <style>
+    @font-face {
+      font-family: "IM Fell English SC";
+      src: url("fonts/IMFellEnglishSC.woff2") format("woff2");
+      font-weight: normal;
+      font-style: normal;
+      font-display: swap;
+    }
+
     :root {
       --townsfolk-color: #1f65ff;
       --outsider-color: #46d5ff;
@@ -14,7 +23,7 @@
       --text-color: #fff;
       --border-color: #000;
       --panel-bg: rgba(0, 0, 0, 0.5);
-      --title-font: "Papyrus", "Luminari", "Herculanum", fantasy, serif;
+      --title-font: "IM Fell English SC", Georgia, "Times New Roman", serif;
     }
 
     * {
